@@ -1,21 +1,39 @@
 # Raptor
 
-Raptor is a small inference engine for local large language models on Macs with Apple silicon. It serves a model
-through an OpenAI-compatible API (chat completions, streaming, structured outputs, tool calls) to agentic tools,
-and it has a web UI. It streams the experts of a mixture-of-experts model from the SSD, so a 35B model runs on a
-Mac with 16 GB of memory.
+Raptor is an inference engine for local large language models on Macs with Apple silicon, written in Zig and Metal.
+It serves one model through an OpenAI-compatible API (chat completions with streaming, structured outputs and tool
+calls) to coding agents such as Merlin, OpenCode and Pi, and it has a web dashboard and a menu-bar app.
+
+Raptor runs mixture-of-experts (MoE) models that are larger than the Mac's memory. Only the dense weights, the KV
+cache and an expert cache stay in RAM; the other experts are read from the SSD when the router picks them. With
+the default 10 GB memory budget, Qwen3.6-35B-A3B (20.4 GB of 4-bit weights) runs on a Mac with 16 GB of memory.
 
 This repository holds only the releases, the installer (`install.sh`) and this file. The source code is not public.
 
 Status: pre-release. Versions before 0.5.0 are test versions. They can change in ways that are not compatible.
 
-## Platforms
+## Requirements
 
-| OS | CPU | Release file |
-|---|---|---|
-| macOS 14 or later | Apple silicon (arm64) | `raptor-aarch64-macos.zip` (`Raptor.app`) |
+| Item | Requirement |
+|---|---|
+| OS | macOS 14 or later |
+| CPU | Apple silicon (arm64). Intel Macs, Linux and Windows are not supported (Raptor uses Metal). |
+| Memory | 16 GB or more. Raptor uses at most the `--mem` budget (default 10 GB). |
+| Disk | Per model: the download + the repacked experts (see Models), plus 2 GB free. An SSD is required; the expert reads come from it at run time. |
+| Release file | `raptor-aarch64-macos.zip` (`Raptor.app`, ad-hoc code signature, not notarized) |
 
-Intel Macs, Linux and Windows are not supported (Raptor uses Metal).
+## Models
+
+Raptor runs the models of its built-in recipes. The dashboard lists the ones that are not on the Mac and
+downloads them.
+
+| Model | Hugging Face repo | Download | Repacked experts | Decode (measured) |
+|---|---|---|---|---|
+| Qwen3.6-35B-A3B-4bit (default) | `mlx-community/Qwen3.6-35B-A3B-4bit` + drafter `incoai/Qwen3.6-35B-A3B-DFlash2` | 21.5 GB | 19.5 GB | 21–25 tok/s, warm agent turn TTFT 2.3 s, peak 8.4 GB |
+| Inkling-2-Mini-4bit | `mlx-community/Inkling-2-Mini-4bit` | 17.3 GB | 16.7 GB | 8.4–12.5 tok/s, peak 8.5 GB |
+
+Measured on a Mac mini M1 with 16 GB, 10 GB budget, 32K context. A Mac with more memory bandwidth decodes faster.
+Formats: MLX safetensors, 4-bit (Qwen affine, Inkling NVFP4 + MXFP8 experts). Other models do not load.
 
 ## Install
 
@@ -51,16 +69,215 @@ The installer does not run as root. Options (environment variables):
 | `RAPTOR_NO_MODIFY_PATH=1` | Change no shell start file; only print the line to add |
 
 Install only with the installer or `raptor update`. The app has an ad-hoc code signature and is not notarized:
-macOS blocks a copy that a browser downloaded.
+macOS blocks a copy that a browser downloaded (quarantine). The installer downloads with curl, which sets no
+quarantine flag.
 
 ## First start
 
-Start Raptor from Spotlight or from the Applications folder. Its icon shows in the menu bar; the menu starts
-and stops the server, loads a model and opens the web dashboard (`http://127.0.0.1:8080/`). If the icon does
-not show, allow Raptor in System Settings → Menu Bar. In a terminal, `raptor serve` starts the server and
-`raptor help` lists the commands.
+Start Raptor from Spotlight or from the Applications folder. Raptor has no Dock icon: it lives in the menu bar. If
+the icon does not show, allow Raptor in System Settings → Menu Bar. The server starts with the app on
+`http://127.0.0.1:8080`.
 
-Models are not part of the release. Put them into `~/.raptor/models/`.
+| Menu item | Use |
+|---|---|
+| Status line | Green: running; light blue: starting or loading; red: failed. |
+| Start Server / Stop Server | Start or stop the server in the app. |
+| Models | Per model: Load / Unload, Model Settings… (dashboard), Copy name. |
+| System Stats | Chip, RAM, Raptor memory, free disk in the models folder. |
+| Serving Stats | Requests, last answer tok/s, prefill speed, time to first token. |
+| Open Web Dashboard / Chat with Raptor / Settings… | Open the dashboard on that page. |
+| Check for Updates… | See Update. |
+
+The web dashboard (`http://127.0.0.1:8080/`) has four tabs: Dashboard (memory, requests, speed), Models (download,
+load settings, load and stop), Chat, Logs.
+
+## Download a model
+
+Dashboard → Models → Available models → **Download** on a model row. The row shows the percent, the bytes and a
+Cancel button. The job:
+
+1. Reads the file lists of the model and its drafter from the Hugging Face API.
+2. Checks the free space: the missing bytes + the repacked experts + 2 GB. Not enough: it stops before the first file.
+3. Downloads each file with `/usr/bin/curl` (https only) into `<file>.part`, then checks the size and the hash
+   (SHA-256 for LFS files, git blob SHA-1 for the others) and renames it. A wrong file is deleted.
+4. Runs `raptor repack` (about 45 s for Qwen on an M1).
+
+Cancel or quit keeps the `.part` file: **Resume** (or the next start of Raptor) continues from it. A folder whose
+download is not complete has the marker file `.raptor-download` and cannot load. One download runs at a time.
+
+From the terminal: `raptor download mlx-community/Qwen3.6-35B-A3B-4bit`, then
+`raptor repack ~/.raptor/models/Qwen3.6-35B-A3B-4bit`. Only public repos (no Hugging Face token).
+
+## Run the server from the terminal
+
+```sh
+raptor serve                                              # no model loaded; load from the dashboard
+raptor serve ~/.raptor/models/Qwen3.6-35B-A3B-4bit        # load at start
+raptor serve ~/.raptor/models/Qwen3.6-35B-A3B-4bit --ctx 65536 --host 192.168.1.20 --api-key "$KEY"
+```
+
+| Endpoint | Use |
+|---|---|
+| `POST /v1/chat/completions` | OpenAI chat completions: `stream`, `tools` (`tool_choice: "none"` drops them), `response_format` (`json_object`, `json_schema`), `max_tokens`, `temperature`, `top_p`, `seed`, `chat_template_kwargs.enable_thinking`. The thinking text comes in `reasoning_content`. |
+| `GET /v1/models` | The loaded model. Its id is the model folder name. |
+| `GET /health` | Version and commit (no API key needed). |
+| `GET /api/status`, `/api/stats`, `/api/logs` | Dashboard data: model and load state, last 100 requests, server log. |
+
+One generation runs at a time; other requests wait. The prefix cache keeps the session of an agent, so a new turn
+only prefills the new tokens.
+
+## Connect a client
+
+Base URL `http://127.0.0.1:8080/v1`, model id = the model folder name (`Qwen3.6-35B-A3B-4bit`), context 32768
+(the `serve` default; set the same size in the client). API key: empty, or the `--api-key` value.
+
+### Merlin
+
+`/connect` in Merlin, or `~/.config/merlin/connections.json`:
+
+```json
+{"connections": [
+  {"name": "raptor", "kind": "openai", "baseUrl": "http://127.0.0.1:8080/v1",
+   "model": "Qwen3.6-35B-A3B-4bit", "contextWindow": 32768}
+]}
+```
+
+Then: `merlin -c raptor`.
+
+### OpenCode
+
+`~/.config/opencode/opencode.json`:
+
+```json
+{"$schema": "https://opencode.ai/config.json",
+ "provider": {"raptor": {
+   "npm": "@ai-sdk/openai-compatible", "name": "Raptor (local)",
+   "options": {"baseURL": "http://127.0.0.1:8080/v1", "apiKey": "none"},
+   "models": {"Qwen3.6-35B-A3B-4bit": {"limit": {"context": 32768, "output": 8192}}}}}}
+```
+
+Then: `opencode`, and pick the model with `/models`.
+
+### Pi
+
+`~/.pi/agent/models.json`:
+
+```json
+{"providers": {"raptor": {
+  "name": "Raptor (local)", "baseUrl": "http://127.0.0.1:8080/v1", "api": "openai-completions", "apiKey": "none",
+  "compat": {"thinkingFormat": "qwen-chat-template", "supportsDeveloperRole": false, "maxTokensField": "max_tokens"},
+  "models": [{"id": "Qwen3.6-35B-A3B-4bit", "reasoning": true, "contextWindow": 32768, "maxTokens": 8192}]
+}}}
+```
+
+Then: `pi --model raptor/Qwen3.6-35B-A3B-4bit`.
+
+### curl
+
+```sh
+curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model": "Qwen3.6-35B-A3B-4bit", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+## Flags
+
+`raptor help` prints the command list. `raptor serve <model-dir> --print-config` prints every setting, its final
+value and where the value came from.
+
+### Commands
+
+| Command | Use |
+|---|---|
+| `raptor` (no arguments, from Finder, Spotlight or a Login Item) | The menu-bar app (`raptor app`). From a terminal with no arguments: the help. |
+| `raptor app [serve flags]` | Menu-bar app: status item + the `raptor serve` server in the same process. Takes the `serve` flags. Server output goes to `~/.raptor/app.log`. |
+| `raptor serve [<model-dir>] [flags]` | OpenAI-compatible server + web dashboard. Without `<model-dir>`: no model loaded; load one from the dashboard or the API. |
+| `raptor download <owner/name> [--dir DIR]` | Download a Hugging Face model repo into `~/.raptor/models/<name>` (or `DIR`), with resume and a hash check per file. Run it again after a stop: it continues. Exit 0 done, 1 error, 2 usage. |
+| `raptor repack <model-dir> [--verify-only]` | Write `raptor-dense.bin` + `raptor-experts.bin` (the expert layout that Raptor streams from the SSD) and compare every byte with the safetensors. The dashboard download runs it for you. `--verify-only`: only compare. |
+| `raptor run <model-dir> -p "prompt" [flags]` | One greedy generation in the terminal; prints the answer, tok/s and memory. |
+| `raptor update [--check]` | Install the newest release (signature, SHA-256, code signature and version checked). `--check`: only print whether a newer release exists. |
+| `raptor version` (`--version`) | Print the version and the git commit. |
+| `raptor recipe list` / `raptor recipe dump <name\|model-dir>` | List the built-in recipes (settings per model) / print one as JSON. |
+| `raptor tokenize <model-dir> <text>` | Print the token ids of a text. |
+| `raptor help` | Print the command list. |
+
+### Settings flags (`serve`, `app`, `run`)
+
+Settings come in layers; each layer replaces the one before it: built-in → model (`generation_config.json`) →
+recipe → command-line flag → request (API). Each flag has a recipe key with the same name in a recipe file.
+
+| Flag | Default | Use |
+|---|---|---|
+| `--recipe <file.json>` | built-in recipe of the model | Use this recipe file. Without it: `<model-dir>/raptor-recipe.json`, else the built-in recipe of the model folder name. |
+| `--print-config` | off | Print every setting, its value, its layer and its flag, then continue. |
+| `--mem <size\|auto>` | `10G` | Total memory budget. The expert cache gets what is left after the dense weights, the KV cache and the snapshots. `auto` = min(Metal working-set limit, RAM − 4 GB). |
+| `--cache <size\|auto>` | `auto` | Fixed expert cache size (for example `6G`) instead of the size from `--mem`. With a fixed size, routing is exact. |
+| `--route-cache <mode>` | `auto` | Cache-aware expert routing (lossy, faster). `auto` = `cp:0.1:2` with a budget ≥ 10 GB, else exact. `off` = exact routing. `cp:A[:J]` = bonus A for experts in the cache, ranks 0..J−1 kept. |
+| `--io-threads <n>` | 4 (Inkling 2) | Threads that read experts from the SSD (1..32). |
+| `--miss-split <n>` | 4 | A cache miss is read in N parallel parts (1..64). |
+| `--no-prefetch` | prefetch on | Turn off the prefetch of the next layer's experts. |
+| `--page-cache` | off | Read experts through the macOS page cache (default: `F_NOCACHE`, Raptor's own cache). |
+| `--ctx <tokens>` | `serve` 32768, `run` 4096 | Context length (KV cache size). Above 262144, YaRN RoPE is on. A longer context leaves less memory for the expert cache. |
+| `--kv <auto\|f16\|f32\|q8\|q8v4>` | `auto` | KV cache type. `auto` = f16 below 16K context, q8 from 16K. `q8v4` = 8-bit K + 4-bit V (lossy). `f32` = exact. |
+| `--yarn <auto\|1..4>` | `auto` | YaRN RoPE factor. `auto` = on only above 262144 tokens. `1` = off. |
+| `--sparse-attn` | off | Sparse decode attention for long contexts (lossy, q8 KV only). |
+| `--sparse-budget <tokens>` | 49152 | Tokens per KV head that sparse attention reads (multiple of 64). |
+| `--sparse-min <tokens>` | 65536 | Dense attention below this many keys. |
+| `--prefill-chunk <tokens>` | 2048 | Tokens per prefill chunk. |
+| `--amx <share>` | 0.35 (Inkling 0.25) | CPU (Accelerate / AMX) share of the large prefill matrix multiplications, run at the same time as the GPU. `0` = off. |
+| `--spec <off\|dflash2>` | `off` | DFlash 2 speculative decoding with the drafter (Qwen; `run` only today). |
+| `--draft <dir\|name>` | `Qwen3.6-35B-A3B-DFlash2` | Drafter folder; a bare name is looked up next to the model folder. |
+| `--spec-k <auto\|2..8>` | `auto` | Draft tokens per cycle. |
+| `--no-think` | thinking on | Default thinking mode off. A request can still turn it on (`chat_template_kwargs.enable_thinking`). |
+| `--reasoning-effort <0..0.99>` | 0.9 | Inkling only: thinking effort written into the prompt. |
+| `--thinking-budget <tokens>` | 0 = none (Inkling 4096) | `serve`: when the thinking part reaches this size, the server ends it and the model answers. |
+| `--thinking-reserve <tokens>` | 0 (Inkling 1024) | `serve`: tokens kept for the answer at the end of `max_tokens`. |
+| `--no-preserve-thinking` | on | Do not keep the thinking text of earlier turns in the prompt (fewer prefix-cache hits). |
+| `--no-format-hint` | on | `serve`: do not add the JSON / JSON Schema instruction to a request with `response_format`. |
+| `--snaps <n>` | 4 | State snapshots of the live session for the prefix cache (66 MB each, from the expert-cache budget). |
+| `--park <tokens>` | 8192 (Inkling 4096) | `serve`: room for a parked second session (a side request does not throw away the agent session). `0` = off. |
+| `--disk-cache <auto\|off\|dir>` | `auto` | SSD prefix cache: the state at the end of the system message is saved to a file and restored for a later cold prompt with the same system message, also after a restart. `auto` = `~/Library/Caches/raptor/prefix`. |
+| `--disk-cache-size <size>` | `2G` | Size limit of the SSD prefix cache folder (least recently used files are deleted). |
+| `--temp <t>` | from the model (Qwen 1.0) | `serve`: sampling temperature; `0` = greedy. A request value replaces it. |
+| `--top-p <p>` | from the model (Qwen 0.95) | `serve`: top-p. |
+| `--top-k <k>` | 20 | `serve`: top-k (≤ 64). |
+
+### Server flags (`serve`, `app`)
+
+| Flag | Default | Use |
+|---|---|---|
+| `--host <addr>` | `127.0.0.1` | Listen address. [!] Without `--api-key` there is no authentication: do not listen on a public address. |
+| `--port <n>` | 8080 | Listen port. |
+| `--api-key <key>` | none (env `RAPTOR_API_KEY`) | `/v1/*` and `/api/*` need `Authorization: Bearer <key>`. `/health` and the dashboard page stay open. |
+| `--models-dir <path>` | `~/.raptor/models` | Folder with model folders. The dashboard can add more folders for the session. |
+| `--cors <origin>` | none | Send CORS headers for this one origin (for a browser page on another origin). |
+| `-n <tokens>` | none | Default `max_tokens` when a request has none. |
+| `-v`, `--verbose` | off | More log lines per request. |
+| `--clock-hold` | off | Keep the GPU clock up during decode with a spin kernel (costs about 9% decode on current macOS). |
+
+Fixed server limits: 16 connections (the 17th gets `503`), one generation at a time, 5 min keep-alive, 60 s socket
+time-out, 256 MiB request memory.
+
+### `run` flags
+
+| Flag | Default | Use |
+|---|---|---|
+| `-p "<prompt>"` | `Hello!` | Prompt (the chat template is applied). |
+| `-n <tokens>` | 64 | Tokens to generate. |
+| `--raw` | off | No chat template: special-token text becomes control tokens. |
+| `--ids <file>` / `--out-ids <file>` | — | Read the prompt token ids from a file / write the generated ids to a file. |
+| `--stats` | off | Print prefill statistics (chunks, GPU and I/O time, expert reads). |
+
+### Environment variables
+
+| Variable | Use |
+|---|---|
+| `RAPTOR_API_KEY` | Same as `--api-key`. |
+| `HF_ENDPOINT` | Another Hugging Face host for `download` and the dashboard download (a mirror). Default `https://huggingface.co`. Plain `http://` only for `127.0.0.1` / `localhost`. |
+| `RAPTOR_VERSION`, `RAPTOR_APP_DIR`, `RAPTOR_INSTALL_DIR`, `RAPTOR_NO_MODIFY_PATH` | `install.sh` options (see Install). |
+
+The binary also has developer commands (`bench-*`, `ref-check`, `tok-check`, `schema-check`, `replay`,
+`predictor-*`, `capture-refs`, `dspark-check`). They need test data from the source repository and are not for
+normal use.
 
 ## Update
 
@@ -77,12 +294,23 @@ The menu-bar app checks for a new release once at start and then once a day. Whe
 shows **Update to X.Y.Z…**. Raptor never downloads or installs an update by itself: click the item to download
 and check it, then **Restart to Update**. A running app keeps the old version until it starts again.
 
+## Files and folders
+
+| Path | Content |
+|---|---|
+| `/Applications/Raptor.app` (or `~/Applications`) | The app; `Contents/MacOS/raptor` is the `raptor` command. |
+| `~/.local/bin/raptor` | Link to the command in the app. |
+| `~/.raptor/models/` | Models (default `--models-dir`). |
+| `~/.raptor/app.log` | Server output of the menu-bar app (new file at each start). |
+| `~/Library/Caches/raptor/prefix/` | SSD prefix cache (at most 2 GB, `--disk-cache-size`). |
+
 ## Uninstall
 
 ```sh
-rm -rf /Applications/Raptor.app     # or ~/Applications/Raptor.app
-rm ~/.local/bin/raptor              # the link (or $RAPTOR_INSTALL_DIR/raptor)
-rm -rf ~/.raptor                    # models, settings and logs: only if you want to delete the models too
+rm -rf /Applications/Raptor.app          # or ~/Applications/Raptor.app
+rm ~/.local/bin/raptor                   # the link (or $RAPTOR_INSTALL_DIR/raptor)
+rm -rf ~/Library/Caches/raptor           # SSD prefix cache
+rm -rf ~/.raptor                         # models and the log: only if you want to delete the models too
 ```
 
 If the installer added the `PATH` line, remove it and the comment line above it from your shell start file.
@@ -109,3 +337,14 @@ grep ' raptor-aarch64-macos.zip$' SHA256SUMS | shasum -a 256 -c -
 ```
 
 The first command must print `Good "raptor-release" signature`. The second must print `OK`.
+
+## License
+
+Copyright (c) 2026 Marko Mijacevic. All rights reserved.
+
+You may download, install and use the Raptor binaries from this repository free of charge. You may not
+sell them, change them, or give them to other people as your own product. The source code is not part of
+this license.
+
+The software is provided "as is", without a warranty of any kind, express or implied. The author is not
+liable for any claim, damage or other liability that comes from the software or from its use.
