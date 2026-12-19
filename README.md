@@ -33,6 +33,12 @@ downloads them.
 | Inkling-2-Mini-4bit | `mlx-community/Inkling-2-Mini-4bit` | 17.3 GB | 16.7 GB | 8.4–12.5 tok/s, peak 8.5 GB |
 
 Measured on a Mac mini M1 with 16 GB, 10 GB budget, 32K context. A Mac with more memory bandwidth decodes faster.
+On a MacBook Pro M2 Pro with 16 GB (same settings, Raptor 0.2.0), Qwen decodes at 33.0–36.3 tok/s, the prefill of an
+8K-token prompt runs at 668 tok/s, and the warm agent turn TTFT is 2.2–2.9 s (median). Inkling is not measured on the
+M2 Pro yet.
+
+Raptor detects the chip and uses a built-in profile for the M1 and the M2 Pro. On other chips, run `raptor tune` once
+(see Commands); without it, Raptor uses the M1 values.
 Formats: MLX safetensors, 4-bit (Qwen affine, Inkling NVFP4 + MXFP8 experts). Other models do not load.
 
 ## Install
@@ -194,6 +200,7 @@ value and where the value came from.
 | `raptor download <owner/name> [--dir DIR]` | Download a Hugging Face model repo into `~/.raptor/models/<name>` (or `DIR`), with resume and a hash check per file. Run it again after a stop: it continues. Exit 0 done, 1 error, 2 usage. |
 | `raptor repack <model-dir> [--verify-only]` | Write `raptor-dense.bin` + `raptor-experts.bin` (the expert layout that Raptor streams from the SSD) and compare every byte with the safetensors. The dashboard download runs it for you. `--verify-only`: only compare. |
 | `raptor run <model-dir> -p "prompt" [flags]` | One greedy generation in the terminal; prints the answer, tok/s and memory. |
+| `raptor tune <model-dir>` | Measure this Mac (SSD rate, AMX share, GPU clock hold) and store its best settings in `~/.raptor/chip-tune.json`. For chips without a built-in profile (built-in: M1, M2 Pro); `run` and `serve` use the file from the next model load. Qwen3.6 only, on AC power; 4.5 minutes on a Mac mini M1, 2.5 on a MacBook Pro M2 Pro. |
 | `raptor update [--check]` | Install the newest release (signature, SHA-256, code signature and version checked). `--check`: only print whether a newer release exists. |
 | `raptor version` (`--version`) | Print the version and the git commit. |
 | `raptor recipe list` / `raptor recipe dump <name\|model-dir>` | List the built-in recipes (settings per model) / print one as JSON. |
@@ -202,8 +209,8 @@ value and where the value came from.
 
 ### Settings flags (`serve`, `app`, `run`)
 
-Settings come in layers; each layer replaces the one before it: built-in → model (`generation_config.json`) →
-recipe → command-line flag → request (API). Each flag has a recipe key with the same name in a recipe file.
+Settings come in layers; each layer replaces the one before it: built-in → chip profile → model (`generation_config.json`)
+→ recipe → command-line flag → request (API). Each flag has a recipe key with the same name in a recipe file.
 
 | Flag | Default | Use |
 |---|---|---|
@@ -215,6 +222,7 @@ recipe → command-line flag → request (API). Each flag has a recipe key with 
 | `--io-threads <n>` | 4 (Inkling 2) | Threads that read experts from the SSD (1..32). |
 | `--miss-split <n>` | 4 | A cache miss is read in N parallel parts (1..64). |
 | `--no-prefetch` | prefetch on | Turn off the prefetch of the next layer's experts. |
+| `--prefetch-width <n>` | 0 (= 8) | Qwen: the decode prefetches the N best expert guesses for the next layer (1..64). 7 is faster on the M2 Pro but changes the text with the default routing. |
 | `--page-cache` | off | Read experts through the macOS page cache (default: `F_NOCACHE`, Raptor's own cache). |
 | `--ctx <tokens>` | `serve` 32768, `run` 4096 | Context length (KV cache size). Above 262144, YaRN RoPE is on. A longer context leaves less memory for the expert cache. |
 | `--kv <auto\|f16\|f32\|q8\|q8v4>` | `auto` | KV cache type. `auto` = f16 below 16K context, q8 from 16K. `q8v4` = 8-bit K + 4-bit V (lossy). `f32` = exact. |
@@ -222,7 +230,7 @@ recipe → command-line flag → request (API). Each flag has a recipe key with 
 | `--sparse-attn` | off | Sparse decode attention for long contexts (lossy, q8 KV only). |
 | `--sparse-budget <tokens>` | 49152 | Tokens per KV head that sparse attention reads (multiple of 64). |
 | `--sparse-min <tokens>` | 65536 | Dense attention below this many keys. |
-| `--prefill-chunk <tokens>` | 2048 | Tokens per prefill chunk. |
+| `--prefill-chunk <tokens>` | 8192 (Inkling 2048) | Tokens per prefill chunk. These values are also the maximum. |
 | `--amx <share>` | 0.35 (Inkling 0.25) | CPU (Accelerate / AMX) share of the large prefill matrix multiplications, run at the same time as the GPU. `0` = off. |
 | `--spec <off\|dflash2>` | `off` | DFlash 2 speculative decoding with the drafter (Qwen; `run` only today). |
 | `--draft <dir\|name>` | `Qwen3.6-35B-A3B-DFlash2` | Drafter folder; a bare name is looked up next to the model folder. |
@@ -252,7 +260,7 @@ recipe → command-line flag → request (API). Each flag has a recipe key with 
 | `--cors <origin>` | none | Send CORS headers for this one origin (for a browser page on another origin). |
 | `-n <tokens>` | none | Default `max_tokens` when a request has none. |
 | `-v`, `--verbose` | off | More log lines per request. |
-| `--clock-hold` | off | Keep the GPU clock up during decode with a spin kernel (costs about 9% decode on current macOS). |
+| `--clock-hold [auto\|on\|off]` | `off`; Qwen on the M2 Pro: `auto` | Keep the GPU clock up during decode with a spin kernel. `auto` = only on AC power and not in Low Power Mode. M2 Pro: +17 to +20% decode, about 1.9× energy per token. No gain on the M1. |
 
 Fixed server limits: 16 connections (the 17th gets `503`), one generation at a time, 5 min keep-alive, 60 s socket
 time-out, 256 MiB request memory.
@@ -272,6 +280,7 @@ time-out, 256 MiB request memory.
 | Variable | Use |
 |---|---|
 | `RAPTOR_API_KEY` | Same as `--api-key`. |
+| `RAPTOR_CHIP_PROFILE=none` | Ignore the built-in chip profiles: use the `raptor tune` result or the built-in values. |
 | `HF_ENDPOINT` | Another Hugging Face host for `download` and the dashboard download (a mirror). Default `https://huggingface.co`. Plain `http://` only for `127.0.0.1` / `localhost`. |
 | `RAPTOR_VERSION`, `RAPTOR_APP_DIR`, `RAPTOR_INSTALL_DIR`, `RAPTOR_NO_MODIFY_PATH` | `install.sh` options (see Install). |
 
@@ -302,6 +311,7 @@ and check it, then **Restart to Update**. A running app keeps the old version un
 | `~/.local/bin/raptor` | Link to the command in the app. |
 | `~/.raptor/models/` | Models (default `--models-dir`). |
 | `~/.raptor/app.log` | Server output of the menu-bar app (new file at each start). |
+| `~/.raptor/chip-tune.json` | Result of `raptor tune` (only for chips without a built-in profile). |
 | `~/Library/Caches/raptor/prefix/` | SSD prefix cache (at most 2 GB, `--disk-cache-size`). |
 
 ## Uninstall
