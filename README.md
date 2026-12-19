@@ -94,13 +94,16 @@ the icon does not show, allow Raptor in System Settings → Menu Bar. The server
 | Open Web Dashboard / Chat with Raptor / Settings… | Open the dashboard on that page. |
 | Check for Updates… | See Update. |
 
-The web dashboard (`http://127.0.0.1:8080/`) has four tabs: Dashboard (memory, requests, speed), Models (download,
-load settings, load and stop), Chat, Logs.
+The web dashboard (`http://127.0.0.1:8080/`) has four tabs: Dashboard (memory, requests, speed), Models, Chat, Logs.
+Models has two tabs: **Manager** (model folders, load settings, load and stop) and **Download** (one card per
+supported model).
 
 ## Download a model
 
-Dashboard → Models → Available models → **Download** on a model row. The row shows the percent, the bytes and a
-Cancel button. The job:
+Dashboard → Models → **Download** → **Download** on the card of a model. The card shows the Hugging Face repo, the
+download size, the disk size after the repack and the measured decode speed for this Mac's chip (or for the M1 when
+this chip is not measured). During the download it shows the percent, the bytes and a Cancel button; a model that is
+on this Mac shows "Downloaded on this Mac". When the download is done, select the model in **Manager**. The job:
 
 1. Reads the file lists of the model and its drafter from the Hugging Face API.
 2. Checks the free space: the missing bytes + the repacked experts + 2 GB. Not enough: it stops before the first file.
