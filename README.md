@@ -33,8 +33,8 @@ downloads them.
 | Inkling-2-Mini-4bit | `mlx-community/Inkling-2-Mini-4bit` | 17.3 GB | 16.7 GB | 8.4–12.5 tok/s, peak 8.5 GB |
 
 Measured on a Mac mini M1 with 16 GB, 10 GB budget, 32K context. A Mac with more memory bandwidth decodes faster.
-On a MacBook Pro M2 Pro with 16 GB (same settings, Raptor 0.2.0), Qwen decodes at 33.0–36.3 tok/s, the prefill of an
-8K-token prompt runs at 668 tok/s, and the warm agent turn TTFT is 2.2–2.9 s (median). Inkling is not measured on the
+On a MacBook Pro M2 Pro with 16 GB (same settings), Qwen decodes at 28.4–34.6 tok/s (Raptor 0.2.2,
+medians of 3 prompts). With Raptor 0.2.0, the prefill of an 8K-token prompt runs at 668 tok/s, and the warm agent turn TTFT is 2.2–2.9 s (median). Inkling is not measured on the
 M2 Pro yet.
 
 Raptor detects the chip and uses a built-in profile for the M1 and the M2 Pro. On other chips, run `raptor tune` once
@@ -219,9 +219,10 @@ Settings come in layers; each layer replaces the one before it: built-in → chi
 |---|---|---|
 | `--recipe <file.json>` | built-in recipe of the model | Use this recipe file. Without it: `<model-dir>/raptor-recipe.json`, else the built-in recipe of the model folder name. |
 | `--print-config` | off | Print every setting, its value, its layer and its flag, then continue. |
-| `--mem <size\|auto>` | `10G` | Total memory budget. The expert cache gets what is left after the dense weights, the KV cache and the snapshots. `auto` = min(Metal working-set limit, RAM − 4 GB). |
+| `--mem <size\|auto>` | `10G` | Total memory budget. The expert cache gets what is left after the dense weights, the KV cache and the snapshots. `auto` = min(Metal working-set limit, RAM − 4 GB). At load the budget is cut to the room under the kernel wire limit (`vm.global_user_wire_limit`); the load line shows the result. |
+| `--wire-fit <on\|off>` | `on` | `off` = use the `--mem` budget with no cut under the kernel wire limit. Above the limit, decode can be up to 3.5× slower. |
 | `--cache <size\|auto>` | `auto` | Fixed expert cache size (for example `6G`) instead of the size from `--mem`. With a fixed size, routing is exact. |
-| `--route-cache <mode>` | `auto` | Cache-aware expert routing (lossy, faster). `auto` = `cp:0.1:2` with a budget ≥ 10 GB, else exact. `off` = exact routing. `cp:A[:J]` = bonus A for experts in the cache, ranks 0..J−1 kept. |
+| `--route-cache <mode>` | `auto` | Cache-aware expert routing (lossy, faster). `auto` = `cp:0.1:2` with a requested budget ≥ 10 GB and ≥ 9 GB after the wire-limit cut, else exact. `off` = exact routing. `cp:A[:J]` = bonus A for experts in the cache, ranks 0..J−1 kept. |
 | `--io-threads <n>` | 4 (Inkling 2) | Threads that read experts from the SSD (1..32). |
 | `--miss-split <n>` | 4 | A cache miss is read in N parallel parts (1..64). |
 | `--no-prefetch` | prefetch on | Turn off the prefetch of the next layer's experts. |
